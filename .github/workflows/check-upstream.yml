@@ -1,0 +1,243 @@
+name: Check upstream release
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to package (optional, for example v1.12.0)"
+        required: false
+        type: string
+      allow_prerelease:
+        description: "Allow prerelease releases"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Resolve, download and verify without creating a commit or PR"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: check-upstream
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Update cask
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      BRANCH: automation/update-tg-ws-proxy
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve and verify upstream release
+        id: update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_VERSION: ${{ github.event.inputs.version }}
+          ALLOW_PRERELEASE: ${{ github.event.inputs.allow_prerelease }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          set -u
+          update_args=()
+          if [ -n "${TARGET_VERSION:-}" ]; then
+            update_args+=(--version "$TARGET_VERSION")
+          fi
+          if [ "${ALLOW_PRERELEASE:-false}" = "true" ]; then
+            update_args+=(--allow-prerelease)
+          fi
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            update_args+=(--dry-run)
+          fi
+          ./scripts/update.sh "${update_args[@]}"
+
+      - name: Report no update
+        if: steps.update.outputs.changed != 'true'
+        run: |
+          {
+            echo "### No update"
+            echo
+            echo "Packaged version: \`${{ steps.update.outputs.version }}\`"
+            echo "No commits or pull requests were created."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Report dry run
+        if: steps.update.outputs.changed == 'true' && steps.update.outputs.dry_run == 'true'
+        run: |
+          {
+            echo "### Dry run"
+            echo
+            echo "Upstream \`${{ steps.update.outputs.previous_version }}\` -> \`${{ steps.update.outputs.version }}\`"
+            echo "SHA256: \`${{ steps.update.outputs.sha256 }}\`"
+            echo
+            echo "No commits or pull requests were created."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Check for an existing up-to-date PR branch
+        id: existing
+        if: steps.update.outputs.changed == 'true' && steps.update.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_VERSION: ${{ steps.update.outputs.version }}
+          EXPECTED_SHA256: ${{ steps.update.outputs.sha256 }}
+        run: |
+          set -u
+          if ! git fetch --depth=1 origin "$BRANCH" 2>/dev/null; then
+            exit 0
+          fi
+
+          remote_version="$(git show "FETCH_HEAD:Casks/tg-ws-proxy.rb" 2>/dev/null |
+            sed -n 's/^  version "\(.*\)"$/\1/p' | head -n 1)"
+          remote_sha256="$(git show "FETCH_HEAD:Casks/tg-ws-proxy.rb" 2>/dev/null |
+            sed -n 's/^  sha256 "\(.*\)"$/\1/p' | head -n 1)"
+
+          if [ "$remote_version" != "$EXPECTED_VERSION" ] || [ "$remote_sha256" != "$EXPECTED_SHA256" ]; then
+            exit 0
+          fi
+
+          pr_json="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number,url)"
+          pr_number="$(printf '%s' "$pr_json" | jq -r '.[0].number // empty')"
+          pr_url="$(printf '%s' "$pr_json" | jq -r '.[0].url // empty')"
+
+          if [ -n "$pr_number" ]; then
+            {
+              echo "already_open=true"
+              echo "number=$pr_number"
+              echo "url=$pr_url"
+            } >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Report existing PR
+        if: steps.existing.outputs.already_open == 'true'
+        run: |
+          {
+            echo "### Pull request already open"
+            echo
+            echo "${{ steps.existing.outputs.url }} already packages \`${{ steps.update.outputs.version }}\` with the expected checksum."
+            echo "No commits or pull requests were created."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Commit updated cask
+        if: >-
+          steps.update.outputs.changed == 'true' &&
+          steps.update.outputs.dry_run != 'true' &&
+          steps.existing.outputs.already_open != 'true'
+        env:
+          VERSION: ${{ steps.update.outputs.version }}
+          SHA256: ${{ steps.update.outputs.sha256 }}
+          RELEASE_URL: ${{ steps.update.outputs.release_url }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add Casks/tg-ws-proxy.rb
+          if git diff --cached --quiet; then
+            echo "error: updater reported a change but staged no diff" >&2
+            exit 1
+          fi
+          git commit -m "Update tg-ws-proxy to ${VERSION}" -m "Upstream release: ${RELEASE_URL}" -m "SHA256: ${SHA256}"
+
+      - name: Push bot branch
+        if: >-
+          steps.update.outputs.changed == 'true' &&
+          steps.update.outputs.dry_run != 'true' &&
+          steps.existing.outputs.already_open != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh auth setup-git
+          git push --force origin "HEAD:${BRANCH}"
+
+      - name: Create or update pull request
+        id: pr
+        if: >-
+          steps.update.outputs.changed == 'true' &&
+          steps.update.outputs.dry_run != 'true' &&
+          steps.existing.outputs.already_open != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIOUS_VERSION: ${{ steps.update.outputs.previous_version }}
+          VERSION: ${{ steps.update.outputs.version }}
+          SHA256: ${{ steps.update.outputs.sha256 }}
+          RELEASE_URL: ${{ steps.update.outputs.release_url }}
+          ASSET_URL: ${{ steps.update.outputs.asset_url }}
+        run: |
+          cat >"$RUNNER_TEMP/pr-body.md" <<EOF
+          ## Automated upstream update
+
+          - **Previous version:** \`${PREVIOUS_VERSION}\`
+          - **New version:** \`${VERSION}\`
+          - **Upstream release:** ${RELEASE_URL}
+          - **Asset:** \`TgWsProxy_macos_universal.dmg\`
+          - **SHA256 (calculated independently):** \`${SHA256}\`
+          - **Architectures:** \`arm64\`, \`x86_64\` (universal2)
+
+          This PR was opened by \`.github/workflows/check-upstream.yml\`. The workflow
+          validates the release asset, calculates the checksum itself, and checks it
+          against GitHub's asset digest before updating the cask.
+
+          CI is dispatched explicitly on this branch after the PR is created or updated,
+          because pull requests opened with \`GITHUB_TOKEN\` do not trigger
+          \`pull_request\` workflows automatically.
+
+          Review the diff and wait for CI before merging. This workflow never merges
+          pull requests.
+          EOF
+
+          title="Update tg-ws-proxy to ${VERSION}"
+          pr_number="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+
+          if [ -n "$pr_number" ]; then
+            gh pr edit "$pr_number" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
+            pr_url="$(gh pr view "$pr_number" --json url --jq .url)"
+          else
+            pr_url="$(gh pr create --base main --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md")"
+          fi
+
+          {
+            echo "url=$pr_url"
+            echo "number=${pr_number:-new}"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Dispatch CI on the bot branch
+        if: >-
+          steps.update.outputs.changed == 'true' &&
+          steps.update.outputs.dry_run != 'true' &&
+          steps.existing.outputs.already_open != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run test.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+
+      - name: Report pull request
+        if: >-
+          steps.update.outputs.changed == 'true' &&
+          steps.update.outputs.dry_run != 'true' &&
+          steps.existing.outputs.already_open != 'true'
+        run: |
+          {
+            echo "### Update PR ready"
+            echo
+            echo "tg-ws-proxy \`${{ steps.update.outputs.previous_version }}\` -> \`${{ steps.update.outputs.version }}\`"
+            echo
+            echo "PR: ${{ steps.pr.outputs.url }}"
+            echo
+            echo "SHA256: \`${{ steps.update.outputs.sha256 }}\`"
+            echo
+            echo "CI was dispatched on the bot branch. This workflow does not merge PRs."
+          } >>"$GITHUB_STEP_SUMMARY"

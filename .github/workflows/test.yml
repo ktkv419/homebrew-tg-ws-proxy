@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+  schedule:
+    - cron: "41 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Add Homebrew to PATH
+        run: |
+          echo "/home/linuxbrew/.linuxbrew/bin" >>"$GITHUB_PATH"
+          echo "/home/linuxbrew/.linuxbrew/sbin" >>"$GITHUB_PATH"
+
+      - name: Validate shell and Ruby syntax
+        run: |
+          ruby -c Casks/tg-ws-proxy.rb
+          shellcheck scripts/update.sh scripts/validate.sh
+
+      - name: Check cask style
+        run: brew style Casks/tg-ws-proxy.rb
+
+      - name: Validate cask structure, URL and checksum
+        run: ./scripts/validate.sh
+
+      - name: Write summary
+        run: |
+          {
+            echo "### Linux validation passed"
+            echo
+            echo "Ruby syntax, ShellCheck, \`brew style\`, cask structure, download URL and SHA256 were verified."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  install-macos:
+    name: Audit and install on macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      TAP_NAME: ktkv419/tg-ws-proxy
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create a local tap
+        run: |
+          brew tap-new "$TAP_NAME" --no-git
+          tap_dir="$(brew --repository)/Library/Taps/ktkv419/homebrew-tg-ws-proxy"
+          mkdir -p "$tap_dir/Casks"
+          cp Casks/tg-ws-proxy.rb "$tap_dir/Casks/"
+          if brew trust --help >/dev/null 2>&1; then
+            brew trust --cask "${TAP_NAME}/tg-ws-proxy"
+          fi
+
+      - name: Audit cask
+        run: |
+          brew audit --cask --online --strict "${TAP_NAME}/tg-ws-proxy"
+
+      - name: Check cask style
+        run: |
+          brew style "$(brew --repository)/Library/Taps/ktkv419/homebrew-tg-ws-proxy/Casks/tg-ws-proxy.rb"
+
+      - name: Install cask
+        run: |
+          brew install --cask "${TAP_NAME}/tg-ws-proxy"
+
+      - name: Verify installed application
+        run: |
+          set -euo pipefail
+          app="/Applications/TG WS Proxy.app"
+          test -d "$app"
+
+          bundle_id="$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")"
+          test "$bundle_id" = "com.tgwsproxy.app"
+
+          archs="$(lipo -archs "$app/Contents/MacOS/TgWsProxy")"
+          case "$archs" in
+            *arm64*) ;;
+            *) echo "missing arm64 slice: $archs" >&2; exit 1 ;;
+          esac
+          case "$archs" in
+            *x86_64*) ;;
+            *) echo "missing x86_64 slice: $archs" >&2; exit 1 ;;
+          esac
+
+          codesign --verify --deep --strict "$app"
+
+          if otool -L "$app/Contents/MacOS/TgWsProxy" |
+            grep -E '/opt/homebrew|/usr/local/(opt|Cellar)|/Users/' >/dev/null; then
+            echo "bundle has a build-machine dependency:" >&2
+            otool -L "$app/Contents/MacOS/TgWsProxy" >&2
+            exit 1
+          fi
+
+          version="$(sed -n 's/^  version "\(.*\)"$/\1/p' Casks/tg-ws-proxy.rb | head -n 1)"
+          {
+            echo "### macOS install passed"
+            echo
+            echo "Installed tg-ws-proxy \`${version}\` from the local tap."
+            echo "Bundle: \`${bundle_id}\`; architectures: \`${archs}\`."
+            echo "Code signature is valid; the app was not launched."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Uninstall and clean up
+        if: always()
+        run: |
+          brew uninstall --cask tg-ws-proxy --force || true
+          brew untap ktkv419/tg-ws-proxy || true
