@@ -23,7 +23,6 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  actions: write
 
 concurrency:
   group: check-upstream
@@ -191,9 +190,8 @@ jobs:
           validates the release asset, calculates the checksum itself, and checks it
           against GitHub's asset digest before updating the cask.
 
-          CI is dispatched explicitly on this branch after the PR is created or updated,
-          because pull requests opened with \`GITHUB_TOKEN\` do not trigger
-          \`pull_request\` workflows automatically.
+          GitHub may ask a maintainer to approve this PR's CI run because the PR was
+          opened by the Actions bot. Approve it, then wait for the checks.
 
           Review the diff and wait for CI before merging. This workflow never merges
           pull requests.
@@ -214,16 +212,6 @@ jobs:
             echo "number=${pr_number:-new}"
           } >>"$GITHUB_OUTPUT"
 
-      - name: Dispatch CI on the bot branch
-        if: >-
-          steps.update.outputs.changed == 'true' &&
-          steps.update.outputs.dry_run != 'true' &&
-          steps.existing.outputs.already_open != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh workflow run test.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
-
       - name: Report pull request
         if: >-
           steps.update.outputs.changed == 'true' &&
@@ -239,5 +227,5 @@ jobs:
             echo
             echo "SHA256: \`${{ steps.update.outputs.sha256 }}\`"
             echo
-            echo "CI was dispatched on the bot branch. This workflow does not merge PRs."
+            echo "If GitHub requests approval for the PR's CI run, approve it before merging. This workflow does not merge PRs."
           } >>"$GITHUB_STEP_SUMMARY"

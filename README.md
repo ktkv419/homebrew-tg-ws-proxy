@@ -110,9 +110,10 @@ The workflow never pushes to `main`, never executes upstream scripts, and never
 merges pull requests. Re-running it for the same release is a no-op: it creates
 no duplicate branch commits or PRs.
 
-Because a PR opened with `GITHUB_TOKEN` does not trigger `pull_request`
-workflows, the updater explicitly dispatches the `CI` workflow on the bot
-branch. No personal access token is required.
+Because the PR is opened by the GitHub Actions bot, GitHub may hold its
+`pull_request` CI run for maintainer approval. Approve the run from the PR's
+Checks or Actions tab. No personal access token or secret is required, and the
+workflow itself never merges.
 
 ### Manual trigger
 
@@ -161,6 +162,10 @@ and `config.json`. A crash log, when present, is `crash.log` in the same folder.
 Failures also occur if upstream renames the asset, publishes only a prerelease,
 or the GitHub API rate limit is exhausted; the workflow fails with a diagnostic
 rather than packaging an unexpected file.
+
+**The update PR has no checks yet** — GitHub may require a maintainer to
+approve workflow runs for PRs opened by the Actions bot. Open the PR's Checks
+tab and approve the run.
 
 ## Maintainer notes
 
