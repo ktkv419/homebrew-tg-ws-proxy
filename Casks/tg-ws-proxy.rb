@@ -1,6 +1,6 @@
 cask "tg-ws-proxy" do
-  version "1.11.4"
-  sha256 "80dd659767589e5895314d1d0279799b5864c3a02bcbee1aa6a46232f366db95"
+  version "1.12.0"
+  sha256 "566c470e6eafef5c7d37dfb7d2829863c4e1666f00b888f248b619e793be334d"
 
   url "https://github.com/Flowseal/tg-ws-proxy/releases/download/v#{version}/TgWsProxy_macos_universal.dmg"
   name "TG WS Proxy"
