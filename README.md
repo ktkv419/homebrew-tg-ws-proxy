@@ -20,19 +20,19 @@ installs the app bundle, quits it on uninstall, and can remove its local data.
 ```bash
 brew tap ktkv419/tg-ws-proxy
 brew trust --cask ktkv419/tg-ws-proxy/tg-ws-proxy
-brew install --cask tg-ws-proxy
+brew install tg-ws-proxy
 ```
 
 On Homebrew 7 and newer, `brew trust` is required before a third-party tap's
 casks can be loaded by short name. The command above trusts only this cask. If
-your Homebrew version does not have that command, skip it. A one-command
-alternative that auto-taps and trusts only the cask is:
+your Homebrew version does not have that command, skip it. `brew install
+--cask tg-ws-proxy` is equivalent and makes the package type explicit.
+
+A one-command alternative that auto-taps and trusts only the cask is:
 
 ```bash
 brew install --cask ktkv419/tg-ws-proxy/tg-ws-proxy
 ```
-
-`--cask` is required because this package is a Cask, not a Formula.
 
 After installation, launch **TG WS Proxy** from Applications or Spotlight. It
 opens a first-run window and then lives in the menu bar; it has no Dock icon.
@@ -140,7 +140,7 @@ that this is a cask:
 ```bash
 brew tap ktkv419/tg-ws-proxy
 brew trust --cask ktkv419/tg-ws-proxy/tg-ws-proxy
-brew install --cask tg-ws-proxy
+brew install tg-ws-proxy
 ```
 
 **macOS says the app cannot be opened** — follow the Gatekeeper section above.
